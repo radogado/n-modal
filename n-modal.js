@@ -1,305 +1,210 @@
-/* Modal – start */
-(function() {
-  var scroll_timeout;
-  const openModalsSel = 'dialog.n-modal[open]';
-  const blockScroll = () => {
-    document.querySelectorAll(openModalsSel).forEach(el => {
-      el.classList.add('n-modal--transparent');
-    });
-    clearTimeout(scroll_timeout);
-    scroll_timeout = setTimeout(() => {
-      document.querySelectorAll(openModalsSel).forEach(el => {
-        el.classList.remove('n-modal--transparent');
-      });
-    }, 67);
-  };
+/* Modal (v4 – native <dialog> + CSS @starting-style) */
+(function () {
+  const mods = ["n-modal--full", "n-modal--rounded", "n-modal--shadow", "n-modal--blur"];
+  const supportsClosedBy =
+    typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype;
 
-  function disableScrolling() {
-    window.addEventListener('scroll', blockScroll, { passive: true });
-  }
-
-  function enableScrolling() {
-    window.removeEventListener('scroll', blockScroll);
-  }
-  function transferClass(origin, target, className) {
-    let classes = typeof className === "string" ? new Array(className) : className;
-    classes.forEach(el => {
-      if (origin.classList.contains(el)) {
-        target.classList.add(el);
-      }
-    });
-  }
-  const animationDuration = () => {
-    if (!window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return 0;
-    const modal = document.querySelector('.n-modal');
-    return modal ? parseFloat(getComputedStyle(modal).getPropertyValue('--duration')) * 1000 : 200;
-  };
-  let removeModal = e => {
-    document.documentElement.classList.remove('transparent-scrollbar');
-    let modal = e.target;
-    modal.removeEventListener('close', removeModal);
-    if (modal.existingDetachedElement) {
-      // console.log(modal);
-      if (!modal.existingModal) {
-        let content = modal.querySelector('.n-modal__content');
-        content.removeChild(content.firstElementChild);
-      }
-      delete modal.existingDetachedElement;
+  const cleanupModal = (e) => {
+    const modal = e.target;
+    modal.removeEventListener("close", cleanupModal);
+    if (modal._restore) {
+      modal._restore();
+      delete modal._restore;
+    } else if (!modal._existing) {
       modal.remove();
     }
-    if (modal.attachedHiddenContent) {
-      modal.replaceWith(modal.lastChild);
-    } else {
-      if (modal.dataset.existingAttachedContent) {
-        modal.replaceWith(modal.lastChild.firstElementChild);
-      } else {
-        if (modal.existingModal) {
-          delete modal.existingModal;
-          delete modal.dataset.anim;
-        } else {
-          modal.remove();
-        }
+  };
+
+  const reducedMotion = () =>
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+  const parseKeyframes = (anim) => {
+    if (!anim) return null;
+    if (Array.isArray(anim)) return anim;
+    if (typeof anim !== "string") return null;
+    const trimmed = anim.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
       }
     }
-    if (!document.querySelector(openModalsSel)) {
-      enableScrolling();
+    const frames = [];
+    for (const m of trimmed.matchAll(/(from|to|\d+(?:\.\d+)?%)\s*\{([^}]*)\}/gi)) {
+      const frame = {};
+      const sel = m[1].toLowerCase();
+      if (sel === "from") frame.offset = 0;
+      else if (sel === "to") frame.offset = 1;
+      else frame.offset = parseFloat(sel) / 100;
+      for (const decl of m[2].split(";")) {
+        const idx = decl.indexOf(":");
+        if (idx === -1) continue;
+        const prop = decl.slice(0, idx).trim().replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        const val = decl.slice(idx + 1).trim();
+        if (prop && val) frame[prop] = val;
+      }
+      frames.push(frame);
     }
-  }
-
-  const defaultCloseKeyframes = [{ transform: "translate3d(0,0,0)" }, { transform: "translate3d(0,-100vh,0)" }];
-  const defaultOpenKeyframes = [{ transform: "translate3d(0,-100vh,0)" }, { transform: "translate3d(0,0,0)" }];
-  function parseModalKeyframes(animation, fallback) {
-    if (typeof animation !== "string" || !animation || animation.length < 11) {
-      return fallback;
-    }
-    try {
-      return JSON.parse(animation);
-    } catch {
-      return fallback;
-    }
-  }
+    return frames.length ? frames : null;
+  };
 
   function closeModal(modal) {
-    let direction_option = "normal";
-    var animation = modal.dataset.anim; // Custom animation?
-    let keyframes = defaultCloseKeyframes;
-    if (animation && animation.length >= 11) {
-      direction_option = "reverse";
-      keyframes = parseModalKeyframes(animation, defaultCloseKeyframes);
-      if (keyframes === defaultCloseKeyframes) {
-        direction_option = "normal";
-      }
+    if (!modal || !modal.open) return;
+    if (modal._anim && typeof modal.animate === "function" && !reducedMotion()) {
+      const kf = modal._anim;
+      delete modal._anim;
+      const a = modal.animate(kf, { duration: 200, easing: "ease-in-out", direction: "reverse", fill: "forwards" });
+      a.onfinish = () => { if (modal.open) modal.close(); };
+      return;
     }
-    modal.classList.add('n-modal--closing');
-    setTimeout(() => { modal.classList.remove('n-modal--closing'); }, animationDuration());
-    modal.animate(keyframes, { duration: animationDuration(), direction: direction_option, easing: "ease-in-out" }).onfinish = () => {
-      // nuiDisableBodyScroll(false, modal); // Turn off and restore page scroll
-      if (modal.existingModal) {
-        if (!modal.existingDetachedElement) {
-          modal.removeEventListener('close', removeModal);
-        }
-        // delete modal.existingModal;
-        delete modal.dataset.anim;
-      }
-      modal.close();
-      if (!document.querySelector(openModalsSel)) {
-        enableScrolling();
-      }
-      // document.querySelector("html").classList.remove("no-scroll");
-      // window.scrollTo(modal.previousScrollX, modal.previousScrollY);
-    };
+    modal.close();
   }
 
   function openModal(options) {
-    // options: {content: ""/element, animation: "", trigger: element, closeSymbol: "", closeLabel: ""}
-    // content is either an HTML string or an element
-    // options can be solely content if it's a string or element
-    // Fix Chrome flashing disappearing scrollbars on open
-    document.documentElement.style.overflow = 'scroll';
-    const scrollbar_width = window.innerWidth - document.documentElement.offsetWidth;
-    document.documentElement.style.overflow = '';
-    if (!scrollbar_width) { // Because Chrome flashes disappearing scrollbars on open (Mac)
-      document.documentElement.classList.add('transparent-scrollbar');
-    }
-    if (typeof options === 'string' || !!options.tagName) {
+    if (typeof options === "string" || (options && options.tagName)) {
       options = { content: options };
     }
-    let animation = options.animation;
-    let content = options.content;
-    let trigger = options.trigger;
-    var wrapper = {};
-    var existingDetachedElement = false;
-    if (content.parentNode) {
-      // console.log(content.parentNode);
-      if (content.parentNode.tagName === 'DIALOG' || content.parentNode.classList.contains('n-modal__content')) {
-        return;
+    const { content, trigger } = options;
+    if (!content) return;
+    if (content.parentNode && (content.parentNode.tagName === "DIALOG" || content.parentNode.classList?.contains("n-modal__content"))) {
+      return;
+    }
+
+    const closeLabel = options.closeLabel || trigger?.dataset.closeLabel || "Close";
+    const closeSymbol = options.closeSymbol || trigger?.dataset.closeSymbol || "╳";
+    let dialog;
+
+    if (typeof content === "object" && content.tagName === "DIALOG") {
+      if (!content.parentNode) document.body.appendChild(content);
+      dialog = content;
+      if (dialog.open) return dialog;
+      dialog._existing = true;
+      const btn = dialog.querySelector(".n-modal__close");
+      if (btn) {
+        btn.dataset.closeSymbol ||= closeSymbol;
+        btn.setAttribute("aria-label", btn.getAttribute("aria-label") || closeLabel);
       }
     } else {
-      if (content.tagName) {
-        existingDetachedElement = true;
+      dialog = document.createElement("dialog");
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "n-modal__close";
+      closeBtn.setAttribute("aria-label", closeLabel);
+      closeBtn.dataset.closeSymbol = closeSymbol;
+      const box = document.createElement("div");
+      box.className = "n-modal__content";
+      dialog.append(closeBtn, box);
+
+      if (typeof content === "string") {
+        box.innerHTML = content;
+        document.body.appendChild(dialog);
+      } else if (content.parentElement) {
+        const placeholder = document.createComment("n-modal");
+        content.replaceWith(placeholder);
+        if (content.classList.contains("n-modal__content")) {
+          box.replaceWith(content);
+        } else {
+          box.appendChild(content);
+          dialog.dataset.existingAttachedContent = true;
+        }
+        dialog._restore = () => {
+          placeholder.replaceWith(content);
+          dialog.remove();
+        };
+        document.body.appendChild(dialog);
+      } else {
+        box.appendChild(content);
+        document.body.appendChild(dialog);
+        dialog._restore = () => {
+          content.remove();
+          dialog.remove();
+        };
       }
     }
-    const close_label = 'Close';
-    const close_symbol = '╳';
-    if (typeof content === 'object' && content.tagName === 'DIALOG') {
-      if (!content.parentNode) { // Detached modal
-        document.body.appendChild(content);
-      }
-      wrapper = content;
-      if (wrapper.open) {
-        return wrapper;
-      }
-      wrapper.setAttribute("closedby", "any");
-      wrapper.existingModal = true;
-      let close_button = wrapper.querySelector('.n-modal__close');
-      if (close_button) {
-        close_button.dataset.closeSymbol = close_button.dataset.closeSymbol || close_symbol;
-        close_button.ariaLabel = close_button.ariaLabel || close_label;
-      }
-    } else {
-      wrapper = document.createElement("dialog");
-      wrapper.setAttribute("closedby", "any");
-      const closeButton = document.createElement("button");
-      closeButton.className = "n-modal__close";
-      closeButton.setAttribute("aria-label", options.closeLabel || trigger?.dataset.closeLabel || close_label);
-      closeButton.dataset.closeSymbol = options.closeSymbol || trigger?.dataset.closeSymbol || close_symbol;
-      const contentContainer = document.createElement("div");
-      contentContainer.className = "n-modal__content";
-      wrapper.append(closeButton, contentContainer);
-      let modal_content = document.createElement("div");
-      if (typeof content === "string") {
-        wrapper.lastChild.innerHTML = content;
-        document.body.appendChild(wrapper);
-      } else {
-        let parent = content.parentElement;
-        if (parent) {
-          let marker = document.createElement('div');
-          content.replaceWith(marker);
-          wrapper.lastChild.appendChild(content);
-          marker.replaceWith(wrapper);
-          if (content.classList.contains('n-modal__content')) {
-            wrapper.lastChild.replaceWith(content);
-            wrapper.attachedHiddenContent = true;
-          } else {
-            wrapper.dataset.existingAttachedContent = true;
-          }
-        } else {
-          wrapper.lastChild.appendChild(content);
-          document.body.appendChild(wrapper);
+
+    dialog.setAttribute("closedby", "any");
+    dialog.classList.add("n-modal");
+    for (const cls of mods) {
+      const key = cls.slice(9);
+      if (options[key] || trigger?.classList.contains(cls)) dialog.classList.add(cls);
+    }
+
+    dialog.onclick = (e) => {
+      if (e.target.closest(".n-modal__close")) return closeModal(dialog);
+      if (!supportsClosedBy && e.target === dialog) {
+        const r = dialog.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+          closeModal(dialog);
         }
       }
-    }
-    if (options.blur) {
-      wrapper.classList.add('n-modal--blur');
-    }
-    if (options.shadow) {
-      wrapper.classList.add('n-modal--shadow');
-    }
-    if (options.rounded) {
-      wrapper.classList.add('n-modal--rounded');
-    }
-    if (options.full) {
-      wrapper.classList.add('n-modal--full');
-    }
-    wrapper.dataset.anim = animation;
-    wrapper.classList.add("n-modal");
-    wrapper.onclick = (e) => {
-      let el = e.target.closest('.n-modal');
-      let button = e.target.closest('.n-modal__close');
-      let rect = el.getBoundingClientRect();
-      if (button || (e.target.matches('.n-modal') && (e.offsetX < 0 || e.offsetY < 0 || (e.offsetX - 2) > rect.width || (e.offsetY - 2) > rect.height))) {
-        closeModal(el);
-      }
     };
-    wrapper.addEventListener("cancel", e => {
-      e.preventDefault();
-      closeModal(e.target.closest('.n-modal'));
-    });
-    if (existingDetachedElement) {
-      wrapper.existingDetachedElement = true;
-    }
-    wrapper.showModal();
-    // nuiDisableBodyScroll(true, wrapper); // Turn on and block page scroll
-    // if (document.querySelectorAll(".n-modal").length === 1) {
-    //   // Sole (first) modal
-    //   wrapper.previousScrollX = window.scrollX;
-    //   wrapper.previousScrollY = window.scrollY;
-    // }
-    // document.querySelector("html").classList.add("no-scroll");
-    const openKeyframes =
-      typeof animation === "string"
-        ? parseModalKeyframes(animation, defaultOpenKeyframes)
-        : defaultOpenKeyframes;
-    wrapper.animate(openKeyframes, {
-      duration: animationDuration(),
-      easing: "ease-in-out",
-    }).onfinish = () => {
-      wrapper.addEventListener('close', removeModal);
-      disableScrolling();
-    };
-    return wrapper;
-  }
 
-  function parseHTML(str) {
-    var tmp = document.implementation.createHTMLDocument("Parsed");
-    tmp.body.innerHTML = str;
-    // To do: destroy the HTMLDocument before returning
-    return tmp.body;
+    const anim = parseKeyframes(options.anim || trigger?.dataset.anim);
+    if (anim) {
+      dialog.dataset.customAnim = "true";
+      dialog._anim = anim;
+    }
+
+    dialog.addEventListener("close", cleanupModal);
+    dialog.showModal();
+    if (anim && typeof dialog.animate === "function" && !reducedMotion()) {
+      dialog.animate(anim, { duration: 200, easing: "ease-in-out" });
+    }
+    return dialog;
   }
 
   function modalWindowLink(e) {
-    // Modal window of external file content
-    var el = e.target;
-    let trigger = el.closest(".n-modal-link");
-    var link = trigger.dataset.href || trigger.href; // data-href for <button>, href for <a>
-    var animation = trigger.dataset.anim;
-    const openTheModal = content => transferClass(trigger, openModal({ content: content, animation: animation, trigger: trigger }), ["n-modal--full", "n-modal--rounded", "n-modal--shadow", "n-modal--blur"]);
+    const trigger = e.target.closest(".n-modal-link");
+    if (!trigger) return;
+    e.preventDefault();
+    const open = (content) => openModal({ content, trigger });
     if (trigger.dataset.for) {
-      let target = document.getElementById(trigger.dataset.for);
-      if (target) openTheModal(target);
-    } else {
-      fetch(link.split("#")[0]).then(response => response.text()).then(response => {
-        var parsed = parseHTML(response);
-        var container = !!link.split("#")[1] ? "#" + link.split("#")[1].split('?')[0] : 0;
-        if (container && parsed.querySelector(container)) {
-          parsed = parsed.querySelector(container).innerHTML;
-        } else {
-          parsed = parsed.innerHTML;
-        }
-        openTheModal(parsed);
-      }).catch(error => {
-        openTheModal(`<p>${error.message || error}</p>`);
-      });
+      const target = document.getElementById(trigger.dataset.for);
+      if (target) open(target);
+      return;
     }
-    return false;
+    const link = trigger.dataset.href || trigger.href;
+    if (!link) return;
+    const [url, hash] = link.split("#");
+    fetch(url)
+      .then((r) => r.text())
+      .then((html) => {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const sel = hash ? "#" + hash.split("?")[0] : null;
+        const container = sel && doc.querySelector(sel);
+        open(container ? container.innerHTML : doc.body.innerHTML);
+      })
+      .catch((err) => open(`<p>${err.message || err}</p>`));
   }
-  let init = (host = document) => {
-    // Modal window: open a link's target inside it
+
+  const init = (host = document) => {
     host.querySelectorAll(".n-modal-link:not([data-ready])").forEach((el) => {
       if (el.href !== location.href.split("#")[0] + "#") {
-        // Is it an empty anchor?
-        el.onclick = modalWindowLink;
+        el.addEventListener("click", modalWindowLink);
       }
-      if (el.href && !el.getAttribute("rel")) {
-        el.setAttribute("rel", "prefetch");
-      }
+      if (el.href && !el.getAttribute("rel")) el.setAttribute("rel", "prefetch");
       el.dataset.ready = true;
     });
   };
-  let hash_modal = document.querySelector(`.n-modal${location.hash}.n-modal--uri`);
-  if (location.hash && hash_modal) {
-    openModal(hash_modal);
+
+  if (location.hash) {
+    try {
+      const hashModal = document.querySelector(`.n-modal${location.hash}.n-modal--uri`);
+      if (hashModal) openModal(hashModal);
+    } catch {}
   }
-  // API
-  let modal = openModal;
+
+  const modal = openModal;
   modal.close = closeModal;
   modal.init = init;
-  if (typeof nui !== 'undefined' && typeof nui.registerComponent === "function") {
-    nui.registerComponent("n-modal", init, { 'name': 'modal', 'code': modal })
+  if (typeof nui !== "undefined" && typeof nui.registerComponent === "function") {
+    nui.registerComponent("n-modal", init, { name: "modal", code: modal });
   } else {
     init();
-    window.nui = {};
+    window.nui = window.nui || {};
     window.nui.modal = modal;
-  } // Is it a part of niui, or standalone?
+  }
 })();
-/* Modal – end */
